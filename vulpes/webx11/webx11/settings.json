@@ -1,6 +1,6 @@
 {
   "resize_mode": "resize-x11",
-  "transport": "webtransport",
+  "transport": "websocket",
   "image_quality": 80,
   "dpi": 300,
   "max_width": 3440,

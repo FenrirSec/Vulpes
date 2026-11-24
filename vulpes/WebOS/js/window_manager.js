@@ -61,6 +61,17 @@ Vulpes.wm = (() => {
     function remove(win) {
         const i = windows.indexOf(win);
         if (i >= 0) windows.splice(i, 1);
+        // multi-window: a closing parent takes its surface children with it; a
+        // closing surface child detaches from its parent so it can reopen later
+        if (win.surfaceWindows) {
+            for (const child of win.surfaceWindows.values()) {
+                if (!child.closed) { child._autoClose = true; child.close(); }
+            }
+            win.surfaceWindows.clear();
+        }
+        if (win.surfaceParent && win.surfaceParent.surfaceWindows) {
+            win.surfaceParent.surfaceWindows.delete(String(win.surfaceId));
+        }
         if (active === win) {
             active = null;
             const next = topmostVisible();
@@ -322,10 +333,18 @@ Vulpes.wm = (() => {
             case 'webx11:ready': win.setReady(); break;
             case 'webx11:focus': if (win !== active) focus(win, { fromContent: true }); break;
             case 'webx11:app_exit':
-                Vulpes.ui.notify(`${win.name} was closed`);
+                if (win.isSurface) win._autoClose = true;
+                else Vulpes.ui.notify(`${win.name} was closed`);
                 win.close();
                 break;
+            case 'webx11:surfaces':
+                reconcileSurfaces(win, Array.isArray(d.surfaces) ? d.surfaces : []);
+                break;
             case 'webx11:gone':
+                // A surface whose stream is gone is not an app to restart: drop
+                // its WebOS window quietly (the backend re-lists the window if it
+                // still exists, which reopens it).
+                if (win.isSurface) { win._autoClose = true; win.close(); break; }
                 win.showProblem(`${win.name} is no longer running`,
                     'The display server was restarted or the application ended. Start it again to continue.', true);
                 break;
@@ -338,6 +357,57 @@ Vulpes.wm = (() => {
     function setStats(on) {
         statsOn = on;
         windows.filter(w => w.isExecutable).forEach(w => w.post({ type: 'webx11:hud', show: on }));
+    }
+
+    // --------------------------------------------- multi-window (surfaces)
+    // A streamed app can have several top-level X windows (e.g. a dialog, or
+    // Firefox's "Save As"). The backend exposes each extra one as its own
+    // display id; here we mirror the set as desktop windows: one child window
+    // per surface, opened/closed as the set changes. A child reuses the parent
+    // app (icon, type) and attaches to the surface's existing display, so no new
+    // display is created and the normal streaming/input path is reused.
+    function reconcileSurfaces(parentWin, list) {
+        if (!parentWin || parentWin.closed) return;
+        if (!parentWin.surfaceWindows) parentWin.surfaceWindows = new Map();
+        const map = parentWin.surfaceWindows;
+        const incoming = new Map(list.map(s => [String(s.surface), s]));
+        for (const [sid, child] of [...map]) {
+            if (!incoming.has(sid)) {
+                // The backend no longer lists it: just take the WebOS window
+                // down. Never close the real X window from here -- that is only
+                // for a user clicking close (see Window.close()).
+                map.delete(sid);
+                if (!child.closed) { child._autoClose = true; child.close(); }
+            }
+        }
+        for (const [sid, s] of incoming) {
+            if (map.has(sid)) continue;
+            const child = openSurfaceWindow(parentWin, s);
+            if (child) map.set(sid, child);
+        }
+    }
+
+    function openSurfaceWindow(parentWin, s) {
+        try {
+            const ws = workspaceRect();
+            const width = Math.max(MIN_W, Math.min((s.width || 560), ws.width - 40));
+            const height = Math.max(MIN_H, Math.min((s.height || 420) + TITLEBAR, ws.height - 40));
+            const pb = parentWin.bounds || { x: 60, y: 60 };
+            const bounds = constrain({ x: (pb.x || 60) + 48, y: (pb.y || 60) + 48, width, height });
+            const child = new Window(parentWin.app, {
+                displayId: s.surface, restored: true,
+                x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height,
+            });
+            child.isSurface = true;
+            child.surfaceParent = parentWin;
+            child.surfaceId = s.surface;
+            add(child);
+            focus(child);
+            return child;
+        } catch (e) {
+            console.error('openSurfaceWindow failed', e);
+            return null;
+        }
     }
 
     // ------------------------------------------------------------ session

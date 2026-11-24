@@ -93,6 +93,21 @@ class WindowInputHandler:
         if not self.display:
             raise Exception("No X11 display available")
         self.root = self.display.screen().root
+        # Click-to-focus: when set, a callable(root_x, root_y) that gives the X
+        # input focus to the top-most window under the click. No window manager
+        # runs on this display, so without this X keeps focus on whichever window
+        # was focused first and a second window (a dialog, Firefox's "Save As")
+        # never gets the keyboard even after you click it. Called on mouse-press
+        # only, so focus never follows the pointer (open menus stay open).
+        self.focus_at = None
+        # Multi-window keyboard guard: a callable(key_target) run before keys are
+        # injected. X has ONE keyboard focus for the whole display; when an app's
+        # windows are split across several WebOS windows, focus can sit in
+        # another WebOS window's X window and keys typed here would land there.
+        # The guard moves focus back to this stream only in that case. None for
+        # a plain single-window display (no change in behaviour).
+        self.focus_guard = None
+        self._key_target = None   # X window last clicked in this stream
         self.buttons_down = set()
         self._scratch_keycodes = []
         self._remapped = {}  # keysym -> keycode
@@ -160,6 +175,7 @@ class WindowInputHandler:
         if not keysym:
             print(f"Unknown key: {key!r}")
             return False
+        self._guard_focus()
         mods = [m for m in (mods or []) if m in MODIFIER_KEYSYMS]
         keycode, needs_shift = self._lookup(keysym)
         if not keycode:
@@ -182,8 +198,16 @@ class WindowInputHandler:
             self.display.sync()
         return True
 
+    def _guard_focus(self):
+        if self.focus_guard:
+            try:
+                self.focus_guard(self._key_target)
+            except Exception:
+                pass
+
     def send_text_input(self, text):
         """Type text exactly as given, independent of the X keyboard layout."""
+        self._guard_focus()
         try:
             for ch in text:
                 keysym = char_to_keysym(ch)
@@ -223,6 +247,10 @@ class WindowInputHandler:
 
     def send_mouse_event(self, x, y, button=1, pressed=True, mods=()):
         rx, ry = self._to_root(x, y)
+        if pressed and self.focus_at:
+            target = self.focus_at(rx, ry)
+            if target:
+                self._key_target = target
         mod_keycodes = []
         if pressed:
             for m in mods or []:

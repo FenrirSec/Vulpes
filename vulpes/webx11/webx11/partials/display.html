@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>WebX11 display %%DISPLAY_ID%%</title>
+<link rel="icon" href="data:,"><!-- no-op favicon: stop Firefox probing a file:/// fallback -->
 <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0e1116; }
     #windowImage { position: absolute; left: 0; top: 0; display: block; outline: none; touch-action: none;
@@ -46,7 +47,7 @@ const toParent = (type, extra = {}) => { try { window.parent && window.parent !=
 
 let settings = { resize_mode: 'resize-x11' };
 let ws = null, wt = null, wtWriter = null;
-let connected = false, everConnected = false, gone = false, reconnectDelay = 400;
+let connected = false, everConnected = false, gone = false, reconnectDelay = 250;
 
 // ------------------------------------------------------------------ stats
 const stats = { bytes: 0, updates: 0, rects: 0, lastSize: 0, drawMs: 0, window: [] };
@@ -83,15 +84,53 @@ function wsUrl() {
     return base.replace(/^http/, 'ws') + '/ws/' + DISPLAY_ID;
 }
 
+// ----------------------------------------------------- extra windows (surfaces)
+// This display's extra top-level windows (a dialog, Firefox's "Save As"...) are
+// each streamable on their own id. We hand the list to the WebOS, which opens or
+// closes a desktop window per surface. The server pushes a 'surfaces' control
+// message when the set changes (WebSocket); a slow poll covers WebTransport and
+// acts as a safety net. A non-primary display answers 404, so we stop polling it.
+let surfacePollStop = false;
+function surfacesUrl() {
+    const base = location.href.split(/[?#]/)[0].replace(/\/$/, '');
+    return base + '/surfaces';
+}
+// Never more than one request in flight: overlapping polls can pile up and take
+// every connection the browser allows to this host, which then starves the new
+// window's page load and WebSocket (seen as a long "Connecting…"). A request
+// asked for while one is running is coalesced into a single follow-up.
+let surfaceFetching = false, surfaceAgain = false;
+async function fetchSurfaces() {
+    if (surfacePollStop || gone) return;
+    if (surfaceFetching) { surfaceAgain = true; return; }
+    surfaceFetching = true;
+    try {
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), 4000);
+        const r = await fetch(surfacesUrl(), { cache: 'no-store', signal: ctl.signal });
+        clearTimeout(t);
+        if (r.status === 404) { surfacePollStop = true; return; }  // not a primary display
+        if (!r.ok) return;
+        const list = await r.json();
+        toParent('webx11:surfaces', { surfaces: Array.isArray(list) ? list : [] });
+    } catch (e) { /* transient: retried on the next poll */ }
+    finally {
+        surfaceFetching = false;
+        if (surfaceAgain) { surfaceAgain = false; fetchSurfaces(); }
+    }
+}
+setInterval(() => { if (everConnected) fetchSurfaces(); }, 2000);
+
 function connectWebSocket() {
     if (gone) return;
     ws = new WebSocket(wsUrl());
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
         connected = everConnected = true;
-        reconnectDelay = 400;
+        reconnectDelay = 250;
         hideOverlay();
         sendResize(true);
+        fetchSurfaces();
     };
     ws.onmessage = (ev) => {
         if (typeof ev.data === 'string') onControl(JSON.parse(ev.data));
@@ -107,7 +146,7 @@ function connectWebSocket() {
         }
         showOverlay(everConnected ? 'Connection lost, reconnecting…' : 'Connecting…');
         setTimeout(connectWebSocket, reconnectDelay);
-        reconnectDelay = Math.min(reconnectDelay * 2, 5000);
+        reconnectDelay = Math.min(reconnectDelay * 2, 2500);
     };
 }
 
@@ -115,12 +154,13 @@ async function connectWebTransport() {
     if (!window.WebTransport) return connectWebSocket();
     try {
         wt = new WebTransport(`https://${location.hostname || 'localhost'}:4433/wt/${DISPLAY_ID}`);
-        const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2000));
+        const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 1200));
         await Promise.race([wt.ready, timeout]);
         wtWriter = wt.datagrams.writable.getWriter();
         connected = everConnected = true;
         hideOverlay();
         sendResize(true);
+        fetchSurfaces();
         (async () => {
             const reader = wt.incomingUnidirectionalStreams.getReader();
             for (;;) {
@@ -153,6 +193,9 @@ function onControl(msg) {
             break;
         case 'app_exit':
             toParent('webx11:app_exit');
+            break;
+        case 'surfaces':
+            fetchSurfaces();
             break;
     }
 }
@@ -495,8 +538,14 @@ window.addEventListener('message', (e) => {
 // ------------------------------------------------------------------ start
 showOverlay('Connecting…');
 (async () => {
+    // The socket waits for this fetch, so bound it: a slow or queued request
+    // must not hold the window on "Connecting…" (settings also arrive over the
+    // socket itself).
     try {
-        const r = await fetch(new URL('../../settings.json', location.href), { cache: 'no-store' });
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), 1500);
+        const r = await fetch(new URL('../../settings.json', location.href), { cache: 'no-store', signal: ctl.signal });
+        clearTimeout(t);
         const j = await r.json();
         settings = Object.assign(settings, j.settings || j);
     } catch (e) { /* settings also arrive over the socket */ }

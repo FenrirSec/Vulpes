@@ -150,7 +150,19 @@ class DisplayStream:
                         for c in self.clients:
                             c.request_lossless_refresh()
 
-                cursor = self.display.poll_cursor()
+                # All per-tick X work runs off the event loop, in one call: a slow
+                # X round-trip (busy app, server grab) must never freeze the loop,
+                # or every WebSocket handshake and every other display stalls.
+                do_exit_check = t0 - last_slow_check >= 1.0
+                if do_exit_check:
+                    last_slow_check = t0
+                try:
+                    cursor, clipboard_changed, surfaces_changed, exited = \
+                        await asyncio.to_thread(self._maintenance, do_exit_check)
+                except Exception as e:
+                    print(f"Maintenance error on display {self.display.display_id}: {e}")
+                    cursor, clipboard_changed, surfaces_changed, exited = None, False, False, False
+
                 if cursor:
                     png, xhot, yhot = cursor
                     self.cursor_message = {
@@ -158,21 +170,18 @@ class DisplayStream:
                         'png': base64.b64encode(png).decode('ascii') if png else None,
                     }
                     await self.broadcast_json(self.cursor_message)
-
-                clipboard_changed = self.display.poll_monitor_events()
-                # size new / self-resizing app windows to the viewport
-                self.display.enforce_layout()
+                # tell the frontend when the set of extra top-level windows
+                # changed, so it can open/close their WebOS windows (primary only)
+                if surfaces_changed:
+                    await self.broadcast_json({'type': 'surfaces'})
                 if clipboard_changed:
                     text = await asyncio.to_thread(self.display.read_clipboard)
                     if text is not None and text != self.last_clipboard and len(text) <= MAX_CLIPBOARD:
                         self.last_clipboard = text
                         await self.broadcast_json({'type': 'clipboard', 'text': text})
-
-                if t0 - last_slow_check >= 1.0:
-                    last_slow_check = t0
-                    if not self.exited and self.display.check_app_exited():
-                        self.exited = True
-                        await self.broadcast_json({'type': 'app_exit'})
+                if exited and not self.exited:
+                    self.exited = True
+                    await self.broadcast_json({'type': 'app_exit'})
 
                 now = loop.time()
                 if now < self.burst_until:
@@ -196,6 +205,19 @@ class DisplayStream:
             pass
         finally:
             self.task = None
+
+    def _maintenance(self, do_exit_check):
+        """Per-tick X work for this display (cursor, X events, window layout,
+        surface changes, app-exit check). Runs in a worker thread, sequentially
+        with this display's capture, so the monitor connection is only ever used
+        by one thread at a time."""
+        d = self.display
+        cursor = d.poll_cursor()
+        clipboard_changed = d.poll_monitor_events()
+        d.enforce_layout()   # size new / self-resizing app windows to the viewport
+        surfaces_changed = bool(hasattr(d, 'poll_surface_change') and d.poll_surface_change())
+        exited = bool(do_exit_check and d.check_app_exited())
+        return cursor, clipboard_changed, surfaces_changed, exited
 
     async def sender(self, client):
         settings = self.handler.settings
@@ -321,6 +343,8 @@ class WebSocketHandler:
             if v is not None:
                 self.settings.image_quality = max(10, min(100, v))
                 client.add([], keyframe=True)   # re-send at the new fidelity now
+        elif not getattr(display, 'is_running', True):
+            pass  # stream of a closed window/surface: nothing to send input to
         else:
             handle_input(display, data)
         if t not in ('ack', 'mousemove'):

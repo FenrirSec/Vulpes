@@ -35,6 +35,8 @@ class APIHandler(BaseHTTPRequestHandler):
             self.serve_index()
         elif path == '/displays/' or path == '/displays':
             self.serve_display_list()
+        elif path.startswith('/display/') and path.rstrip('/').endswith('/surfaces'):
+            self.serve_surfaces(parsed_path)
         elif path.startswith('/display/'):
             self.serve_display(parsed_path)
         elif path == '/settings.json':
@@ -73,6 +75,25 @@ class APIHandler(BaseHTTPRequestHandler):
             self.end_headers()
         else:
             self.send_error(404, "Not Found. No display seems to be running. Try again in a few seconds or start a new one.")
+
+    def serve_surfaces(self, parsed_path):
+        """GET /display/{id}/surfaces -> the display's extra top-level windows,
+        each as its own streamable surface id."""
+        try:
+            display_id = int(parsed_path.path.strip('/').split('/')[1])
+        except (ValueError, IndexError):
+            self.send_error(404, "Invalid display ID")
+            return
+        surfaces = self.display_manager.list_surfaces(display_id)
+        if surfaces is None:
+            self.send_error(404, "Display not found")
+            return
+        self.send_response(200)
+        if self.settings.cors_unsafe_allow_all:
+            self.send_cors_headers()
+        self.send_header('Content-type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps(surfaces).encode('utf-8'))
 
     def serve_settings(self):
         self.send_response(200)

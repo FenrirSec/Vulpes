@@ -109,6 +109,48 @@ class FramebufferFile:
         raw = self.mm[self.offset:self.offset + self.stride * height]  # single memcpy
         return Snapshot(raw, width, height, self.stride, self.rawmode)
 
+    # --- sub-rectangle variants (used by per-window SurfaceView capture) -----
+    def _clip_region(self, x, y, width, height):
+        x = max(0, min(int(x), self.width))
+        y = max(0, min(int(y), self.height))
+        width = max(0, min(int(width), self.width - x))
+        height = max(0, min(int(height), self.height - y))
+        return x, y, width, height
+
+    def band_sums_region(self, x, y, width, height, band=None):
+        """crc32 of each band of an arbitrary rectangle. Only the rectangle's
+        own pixels are hashed, row by row, so a change in one window never dirties
+        another window that happens to share the same rows of the framebuffer."""
+        band = band or BAND_HEIGHT
+        x, y, width, height = self._clip_region(x, y, width, height)
+        if width == 0 or height == 0:
+            return []
+        mm = self.mm
+        row_bytes = width * 4
+        sums = []
+        row = 0
+        while row < height:
+            c = 0
+            for r in range(row, min(row + band, height)):
+                base = self.offset + (y + r) * self.stride + x * 4
+                c = zlib.crc32(mm[base:base + row_bytes], c)
+            sums.append(c)
+            row += band
+        return sums
+
+    def snapshot_region(self, x, y, width, height):
+        """One tightly packed copy of an arbitrary rectangle. The returned
+        Snapshot has stride == width*4, so its band_sums()/image() work exactly
+        like a full-screen snapshot."""
+        x, y, width, height = self._clip_region(x, y, width, height)
+        row_bytes = width * 4
+        buf = bytearray(row_bytes * height)
+        mm = self.mm
+        for r in range(height):
+            base = self.offset + (y + r) * self.stride + x * 4
+            buf[r * row_bytes:(r + 1) * row_bytes] = mm[base:base + row_bytes]
+        return Snapshot(bytes(buf), width, height, row_bytes, self.rawmode)
+
     def grab(self, width, height):
         """Return (raw_bytes, PIL image) for the top-left width x height area."""
         width, height = min(width, self.width), min(height, self.height)
@@ -162,6 +204,30 @@ class XGetImageSource:
     def snapshot(self, width, height):
         width, height = min(width, self.width), min(height, self.height)
         raw = self.root.get_image(0, 0, width, height, self._X.ZPixmap, 0xffffffff).data
+        return Snapshot(raw, width, height, width * 4, 'BGRX')
+
+    # --- sub-rectangle variants (SurfaceView capture via the slow fallback) --
+    def _clip_region(self, x, y, width, height):
+        x = max(0, min(int(x), self.width))
+        y = max(0, min(int(y), self.height))
+        width = max(0, min(int(width), self.width - x))
+        height = max(0, min(int(height), self.height - y))
+        return x, y, width, height
+
+    def band_sums_region(self, x, y, width, height, band=None):
+        band = band or BAND_HEIGHT
+        x, y, width, height = self._clip_region(x, y, width, height)
+        if width == 0 or height == 0:
+            return []
+        raw = self.root.get_image(x, y, width, height, self._X.ZPixmap, 0xffffffff).data
+        step = width * 4 * band
+        return [zlib.crc32(raw[i:i + step]) for i in range(0, len(raw), step)]
+
+    def snapshot_region(self, x, y, width, height):
+        x, y, width, height = self._clip_region(x, y, width, height)
+        if width == 0 or height == 0:
+            return Snapshot(b'', 0, 0, 0, 'BGRX')
+        raw = self.root.get_image(x, y, width, height, self._X.ZPixmap, 0xffffffff).data
         return Snapshot(raw, width, height, width * 4, 'BGRX')
 
     def grab(self, width, height):

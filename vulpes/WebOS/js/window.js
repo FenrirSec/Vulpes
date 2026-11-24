@@ -402,6 +402,13 @@ class Window {
     }
 
     async relaunch() {
+        if (this.isSurface) {
+            // a surface belongs to another app's process: never start a new
+            // instance of the app from here, just reattach to its stream
+            this.setLoading(`Reconnecting ${this.name}…`);
+            this.attachDisplay();
+            return;
+        }
         if (this.displayId) Vulpes.api.closeDisplay(this.displayId).catch(() => {});
         (this.tabs || []).forEach(t => {
             Vulpes.api.stopTerminal(t.port).catch(() => {});
@@ -502,7 +509,13 @@ class Window {
 
         // backend cleanup happens after the window is gone from the screen
         const jobs = [Vulpes.api.deleteWindow(this.id)];
-        if (this.displayId) jobs.push(Vulpes.api.closeDisplay(this.displayId));
+        // For a surface (an extra window of another app), DELETE closes the real
+        // X window, so it is sent only when the USER closes it. Automatic closes
+        // (the backend stopped listing it, its stream ended, its parent closed)
+        // must leave the app's window alone.
+        if (this.displayId && !(this.isSurface && this._autoClose)) {
+            jobs.push(Vulpes.api.closeDisplay(this.displayId));
+        }
         if (this.tabs && this.tabs.length) this.tabs.forEach(t => jobs.push(Vulpes.api.stopTerminal(t.port)));
         else if (this.terminalPort) jobs.push(Vulpes.api.stopTerminal(this.terminalPort));
         await Promise.allSettled(jobs);
@@ -511,6 +524,9 @@ class Window {
     // -------------------------------------------------------- persistence
     save() {
         if (this.closed) return;
+        // surface windows mirror a transient extra window of another app; they are
+        // recreated live from the backend, never restored from the saved session
+        if (this.isSurface) return;
         clearTimeout(this._saveTimer);
         this._saveTimer = setTimeout(() => {
             Vulpes.api.saveWindow(this.toJSON()).catch(e => console.error('Failed to save window state:', e));
