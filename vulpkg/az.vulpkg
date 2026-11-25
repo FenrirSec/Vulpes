@@ -1,0 +1,20 @@
+{
+  "name": "az",
+  "version": "latest",
+  "description": "Azure CLI - command-line tool to manage Azure resources",
+  "author": "Microsoft",
+  "requires_sudo": true,
+  "alpine_packages": [
+    "bash",
+    "python3",
+    "py3-pip",
+    "py3-virtualenv",
+    "gcc",
+    "musl-dev",
+    "python3-dev",
+    "libffi-dev",
+    "openssl-dev",
+    "linux-headers"
+  ],
+  "install_script": "python3 -m venv venv || virtualenv venv\n./venv/bin/pip install --upgrade pip wheel\n./venv/bin/pip install azure-cli\nln -sf /opt/vulpkg/az/venv/bin/az /usr/local/bin/az\ncommand -v az >/dev/null || { echo '[az] ERROR: az not linked into /usr/local/bin' >&2; exit 1; }\naz --version >/dev/null 2>&1 || { echo '[az] ERROR: az does not run:' >&2; az --version >&2; exit 1; }\necho '[az] Azure CLI installed: run az login --use-device-code to sign in'\nchown -R vulpes:vulpes /opt/vulpkg/az 2>/dev/null || true"
+}
