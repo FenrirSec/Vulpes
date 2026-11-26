@@ -1,20 +1,40 @@
-version: "3.3"
+# One Vulpes instance per name. Everything that differs between instances
+# comes from variables: put them in a .env file next to this one (see
+# .env.example) or pick a file per instance:
+#
+#   docker compose up -d --build                         # default instance "vulpes"
+#   docker compose --env-file client-a.env up -d         # another, fully separate one
+#
+# The name sets the compose project, the container, the hostname and the home
+# volume, so instances never share state. Ports are published on a loopback
+# address only (never on your LAN): give each instance its own 127.0.0.x and
+# they can all use the same port numbers.
+name: ${VULPES_NAME:-vulpes}
 
 services:
 
   workstation:
     image: vulpes:latest
-    build: ./vulpes
-    hostname: vulpes
+    # Context is the repo root so applications/, icons/ and vulpkg/ are baked
+    # into the image as defaults (the mounts below add to them).
+    build:
+      context: .
+      dockerfile: vulpes/Dockerfile
+    container_name: ${VULPES_NAME:-vulpes}
+    hostname: ${VULPES_NAME:-vulpes}
     environment:
-      PORT: 6080
-      PASSWORD: vulpes123
+      PASSWORD: ${VULPES_PASSWORD:-vulpes123}
     ports:
-      - 8002:80
-      - 2222:22
-      - 8083:8083 # Caido
+      - ${VULPES_IP:-127.0.0.2}:${VULPES_HTTP_PORT:-8002}:80      # web desktop
+      - ${VULPES_IP:-127.0.0.2}:${VULPES_SSH_PORT:-2222}:22       # SSH
+      - ${VULPES_IP:-127.0.0.2}:${VULPES_CAIDO_PORT:-8080}:8080   # Caido (vulpkg install caido)
     volumes:
-      - ./Shared:/shared
+      # Persistent home: survives rebuilds and `docker compose down`; only
+      # `docker compose down -v` deletes it. For a plain folder on the host,
+      # use e.g. ./home:/home/vulpes (missing defaults are copied into it on
+      # start, existing files are never overwritten).
+      - home:/home/vulpes
+      - ${VULPES_SHARED:-./Shared}:/shared
       - ./vulpkg:/var/lib/vulpkg/repo
       - ./applications:/home/vulpes/.local/share/applications
       - ./icons:/home/vulpes/.local/share/icons
@@ -24,14 +44,6 @@ services:
       - NET_ADMIN
     privileged: true
 
-#  nginx:
-#    image: nginx:latest
-#    container_name: nginx
-#    restart: unless-stopped
-#    ports:
-#      - "8000:80"
-#    volumes:
-#      - ./nginx.conf:/etc/nginx/nginx.conf:ro
-#      #- ./vulpes/settings.json:/etc/nginx/html/display/settings.json
-#      #- ./vulpes/settings.json:/etc/nginx/html/settings.json
-#      - ./vulpes/WebOS/:/opt/WebOS/:ro
+volumes:
+  home:
+    name: ${VULPES_NAME:-vulpes}-home

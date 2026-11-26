@@ -6,6 +6,7 @@ Vulpes.wm = (() => {
     let workspace = null;
     let statsOn = false;
     const MIN_W = 320, MIN_H = 180, TITLEBAR = 24, SNAP_EDGE = 8;
+    const GRAB = 160, GRAB_H = 34;   // part of the title bar that always stays on screen
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const motion = (ms) => (reducedMotion.matches ? 0 : ms);
@@ -22,7 +23,9 @@ Vulpes.wm = (() => {
         if (Vulpes.isMobile() || win.state === 'maximized') return { x: 0, y: 0, width: W, height: H };
         if (win.state === 'left') return { x: 0, y: 0, width: Math.floor(W / 2), height: H };
         if (win.state === 'right') return { x: Math.floor(W / 2), y: 0, width: W - Math.floor(W / 2), height: H };
-        return win.bounds;
+        // never draw a window where its title bar cannot be grabbed (bounds saved
+        // in a bigger browser window, a resized viewport...)
+        return constrain(win.bounds);
     }
 
     function initialBounds(app) {
@@ -45,10 +48,22 @@ Vulpes.wm = (() => {
     function constrain(b) {
         const ws = workspaceRect();
         const out = { ...b };
+        if (ws.width < MIN_W || ws.height < MIN_H) return out;   // not laid out yet
         out.width = Math.max(MIN_W, Math.min(out.width, ws.width));
         out.height = Math.max(MIN_H, Math.min(out.height, ws.height));
-        out.y = Math.max(0, Math.min(out.y, ws.height - TITLEBAR));
-        out.x = Math.max(-out.width + 120, Math.min(out.x, ws.width - 120));
+        out.y = Math.max(0, Math.min(out.y, ws.height - GRAB_H));
+        out.x = Math.max(-out.width + GRAB, Math.min(out.x, ws.width - GRAB));
+        return out;
+    }
+
+    // fully inside the desktop (when it fits): used when the desktop size
+    // changes under a window, e.g. a session saved in a bigger browser window
+    function fitInside(b) {
+        const ws = workspaceRect();
+        const out = constrain(b);
+        if (ws.width < MIN_W || ws.height < MIN_H) return out;
+        out.x = Math.max(0, Math.min(out.x, ws.width - out.width));
+        out.y = Math.max(0, Math.min(out.y, ws.height - out.height));
         return out;
     }
 
@@ -311,9 +326,10 @@ Vulpes.wm = (() => {
                     else focus(win);
                 });
                 btn.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); win.close(); } });
+                btn.addEventListener('contextmenu', (e) => { e.preventDefault(); recenter(win); });
             }
             existing.delete(win.id);
-            btn.title = `${win.name}${win.minimized ? ' (minimized)' : ''}. Middle-click to close.`;
+            btn.title = `${win.name}${win.minimized ? ' (minimized)' : ''}. Middle-click to close, right-click to bring it back to the middle.`;
             btn.classList.toggle('active', win === active && !win.minimized);
             btn.classList.toggle('minimized', win.minimized);
             if (bar.children[i] !== btn) bar.insertBefore(btn, bar.children[i] || null);
@@ -410,6 +426,22 @@ Vulpes.wm = (() => {
         }
     }
 
+    // put a window back in the middle of the desktop, fully visible
+    function recenter(win) {
+        const ws = workspaceRect();
+        if (win.minimized) win.restore();
+        if (win.state !== 'normal') { win.state = 'normal'; win.updateMaximizeButton(); }
+        const width = Math.min(win.bounds.width, ws.width - 32);
+        const height = Math.min(win.bounds.height, ws.height - 32);
+        win.bounds = constrain({
+            width, height,
+            x: Math.round((ws.width - width) / 2), y: Math.round((ws.height - height) / 2),
+        });
+        win.applyGeometry(true);
+        focus(win);
+        win.save();
+    }
+
     // ------------------------------------------------------------ session
     async function restoreSession() {
         let states = [];
@@ -430,6 +462,15 @@ Vulpes.wm = (() => {
             });
             add(win);
             raise(win);
+            if (win.state === 'normal') {   // saved from a bigger viewport: pull it back in
+                const fixed = fitInside(win.bounds);
+                if (fixed.x !== win.bounds.x || fixed.y !== win.bounds.y
+                    || fixed.width !== win.bounds.width || fixed.height !== win.bounds.height) {
+                    win.bounds = fixed;
+                    win.applyGeometry();
+                    win.save();
+                }
+            }
         }
         const top = topmostVisible();
         if (top) focus(top);
@@ -446,7 +487,7 @@ Vulpes.wm = (() => {
 
     function onViewportResize() {
         windows.forEach(w => {
-            if (w.state === 'normal') w.bounds = constrain(w.bounds);
+            if (w.state === 'normal') w.bounds = fitInside(w.bounds);
             w.applyGeometry();
         });
     }
@@ -479,7 +520,7 @@ Vulpes.wm = (() => {
 
     return {
         init, open, add, remove, focus, raise, onMinimize, startDrag, startResize,
-        geometryFor, initialBounds, workspaceRect, taskButton, renderTasks, restoreSession, refitAll, setStreamQuality,
+        geometryFor, initialBounds, workspaceRect, taskButton, renderTasks, restoreSession, refitAll, setStreamQuality, recenter,
         setStats, motion, windows,
         get workspace() { return workspace; },
         get active() { return active; },

@@ -1,6 +1,6 @@
 from fastapi import FastAPI, HTTPException, Cookie, Header, Response, Depends, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response as FastAPIResponse, HTMLResponse, FileResponse
+from fastapi.responses import Response as FastAPIResponse, HTMLResponse, FileResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 from typing import List, Optional
@@ -13,6 +13,9 @@ import configparser
 import base64
 import mimetypes
 import secrets
+import asyncio
+import functools
+import notifyd
 
 HOST = "0.0.0.0"
 
@@ -57,16 +60,20 @@ global_session = {"windows": []}
 # Applications configuration file
 APPS_CONFIG_FILE = "applications.json"
 
-# Standard .desktop file locations
+# Standard .desktop file locations. The first file found for an id wins, so
+# the user's (bind-mounted) entries override vulpkg's, which override the
+# defaults baked into the image (/usr/share/vulpes, never mounted over).
 DESKTOP_FILE_PATHS = [
     Path.home() / ".local/share/applications",
     "/var/lib/vulpkg/applications",
+    "/usr/share/vulpes/applications",
 ]
 
 # Standard icon paths
 ICON_PATHS = [
     Path.home() / ".local/share/icons",
     Path.home() / ".local/share/pixmaps",
+    "/usr/share/vulpes/icons",
     "/usr/share/icons",
     "/usr/share/pixmaps",
     "/usr/share/icons/hicolor",
@@ -397,6 +404,55 @@ def cleanup_terminal(port: int):
             running_terminals[port].kill()
         finally:
             del running_terminals[port]
+
+# ------------------------------------------------------------ notifications
+notification_hub = notifyd.Hub(functools.lru_cache(maxsize=256)(find_icon_file))
+
+
+@app.on_event("startup")
+async def start_notifications():
+    await notifyd.start(notification_hub)
+
+
+class NotificationAction(BaseModel):
+    key: str = "default"
+
+
+@app.get("/notifications/stream")
+async def notifications_stream(_auth: bool = Depends(verify_session)):
+    """Server-Sent Events: 'notify' (new or replaced) and 'close' events.
+    EventSource cannot send headers, so this uses the session cookie."""
+    queue = notification_hub.subscribe()
+
+    async def events():
+        try:
+            yield notifyd.sse('hello', {'available': notification_hub.available})
+            while True:
+                try:
+                    event, payload = await asyncio.wait_for(queue.get(), timeout=20)
+                    yield notifyd.sse(event, payload)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"  # keeps nginx/proxies from timing out
+        finally:
+            notification_hub.unsubscribe(queue)
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",  # nginx: deliver each event immediately
+    })
+
+
+@app.post("/notifications/{nid}/action")
+async def notification_action(nid: int, body: NotificationAction, _auth: bool = Depends(verify_session)):
+    """User clicked the notification (key 'default') or one of its buttons."""
+    return {"ok": notification_hub.invoke(nid, body.key)}
+
+
+@app.post("/notifications/{nid}/close")
+async def notification_close(nid: int, _auth: bool = Depends(verify_session)):
+    """User dismissed the notification."""
+    return {"ok": notification_hub.close(nid, notifyd.DISMISSED)}
+
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -787,4 +843,4 @@ async def proxy_url(encoded_url: str, _auth: bool = Depends(verify_session)):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host=HOST, port=8082)
+    uvicorn.run(app, host=HOST, port=int(os.getenv("VULPES_APPS_PORT", "7082")))

@@ -607,6 +607,48 @@ input[type="color"]::-moz-color-swatch { border: 1px solid var(--line-strong); b
 .toast.show { opacity: 1; transform: none; }
 .toast.error { border-left: 3px solid var(--danger); }
 
+/* ======================= desktop notifications ========================= */
+
+.notifications {
+    position: absolute; top: calc(var(--panel-h) + var(--sp-2)); right: var(--sp-3);
+    z-index: 10001; display: flex; flex-direction: column; gap: var(--sp-2);
+    width: min(360px, calc(100vw - var(--sp-5)));
+    pointer-events: none;
+}
+.notif {
+    display: flex; gap: var(--sp-3); align-items: flex-start;
+    padding: var(--sp-3);
+    border-radius: var(--r);
+    background: var(--surface); color: var(--text); font-size: var(--fs-md);
+    border: 1px solid var(--line-strong);
+    box-shadow: var(--shadow-active);
+    cursor: pointer; pointer-events: auto;
+    opacity: 0; transform: translateX(12px); transition: opacity .18s, transform .18s;
+}
+.notif.show { opacity: 1; transform: none; }
+.notif:hover { border-color: color-mix(in srgb, var(--primary) 50%, var(--line-strong)); }
+.notif.critical { border-left: 3px solid var(--danger); }
+.notif-icon { width: 36px; height: 36px; flex: none; object-fit: contain; border-radius: var(--r-sm); }
+.notif-main { flex: 1; min-width: 0; }
+.notif-head { display: flex; align-items: center; gap: var(--sp-2); }
+.notif-app { flex: 1; font-size: var(--fs-xs); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notif-close {
+    flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--r-sm);
+    background: transparent; color: var(--text-2); font-size: var(--fs-lg); line-height: 1; cursor: pointer;
+}
+.notif-close:hover { background: var(--surface-2); color: var(--text); }
+.notif-summary { font-weight: 600; margin-top: 2px; overflow-wrap: anywhere; }
+.notif-body {
+    margin-top: 2px; color: var(--text-2); overflow-wrap: anywhere; white-space: pre-line;
+    display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+}
+.notif-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
+.notif-actions button {
+    height: var(--ctl); padding: 0 var(--sp-3); border-radius: var(--r-sm); cursor: pointer;
+    border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--text); font: inherit;
+}
+.notif-actions button:hover { background: var(--surface-3); }
+
 /* =============================== login ================================= */
 
 #modal-backdrop {

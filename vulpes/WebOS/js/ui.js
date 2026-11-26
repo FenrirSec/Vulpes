@@ -211,9 +211,7 @@ Vulpes.ui = (() => {
         try {
             if (!document.fullscreenElement) {
                 await document.documentElement.requestFullscreen();
-                if (navigator.keyboard && navigator.keyboard.lock) {
-                    await navigator.keyboard.lock().catch(() => {});
-                }
+                applyShortcutCapture();
             } else {
                 await document.exitFullscreen();
             }
@@ -226,7 +224,27 @@ Vulpes.ui = (() => {
         const on = !!document.fullscreenElement;
         $('fullscreenBtn').querySelector('use').setAttribute('href', on ? '#i-unfull' : '#i-full');
         $('fullscreenBtn').classList.toggle('on', on);
-        if (!on && navigator.keyboard && navigator.keyboard.unlock) navigator.keyboard.unlock();
+        applyShortcutCapture();
+    }
+
+    // ------------------------------------------------- browser shortcuts
+    // The Keyboard Lock API (Chromium-based browsers) hands Ctrl+T, Ctrl+W,
+    // Ctrl+N, Ctrl+Tab, Esc... to Vulpes instead of the browser; the browser
+    // asks for permission once. On by default in an app window (the Vulpes
+    // launcher), opt-in in a normal tab, always on in full screen.
+    const keyboardLock = () => !!(navigator.keyboard && navigator.keyboard.lock);
+    const appWindow = () => matchMedia('(display-mode: standalone)').matches
+        || matchMedia('(display-mode: minimal-ui)').matches;
+
+    function captureShortcuts() {
+        const v = storage('captureShortcuts');
+        return v === null ? appWindow() : v === '1';
+    }
+
+    function applyShortcutCapture() {
+        if (!keyboardLock()) return;
+        if (document.fullscreenElement || captureShortcuts()) navigator.keyboard.lock().catch(() => {});
+        else navigator.keyboard.unlock();
     }
 
     // ------------------------------------------------------------- VPN helper
@@ -398,6 +416,10 @@ Vulpes.ui = (() => {
             applyQuality(e.target.value);
             storage('streamQuality', e.target.value);
         });
+        $('shortcutsToggle').addEventListener('change', (e) => {
+            storage('captureShortcuts', e.target.checked ? '1' : '0');
+            applyShortcutCapture();
+        });
         $('statsToggle').addEventListener('change', (e) => {
             storage('showStats', e.target.checked ? '1' : null);
             Vulpes.wm && Vulpes.wm.setStats(e.target.checked);
@@ -417,6 +439,13 @@ Vulpes.ui = (() => {
         applyZoom(storage('winZoom') || '1');
         applyQuality(storage('streamQuality') || '80');
         $('statsToggle').checked = storage('showStats') === '1';
+        $('shortcutsToggle').checked = keyboardLock() && captureShortcuts();
+        if (!keyboardLock()) {
+            $('shortcutsToggle').disabled = true;
+            $('shortcutsToggle').closest('.setting').title =
+                'This browser cannot hand its shortcuts to a page: use a Chromium-based browser or the Vulpes launcher';
+        }
+        applyShortcutCapture();
 
         updateClock();
         setInterval(updateClock, 10_000);

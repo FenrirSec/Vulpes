@@ -1,0 +1,9 @@
+.git
+Shared
+home
+docs
+# stale setuptools output would be installed instead of the sources
+vulpes/webx11/build
+vulpes/vulpkg-src/build
+*.env
+.env

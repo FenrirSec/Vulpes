@@ -3,6 +3,7 @@
 Main X11 Web Display Server with HTTP API and WebTransport
 """
 
+import os
 import sys
 import atexit
 import asyncio
@@ -36,9 +37,11 @@ def handler_factory(display_manager):
 
 async def main_async():
     # Configuration
-    HTTP_PORT = 8080
+    # 7080/7081 by default: 8080/8081 are left free for the proxies a pentester
+    # runs (Caido, Burp, mitmproxy, ZAP...)
+    HTTP_PORT = int(os.environ.get('WEBX11_HTTP_PORT', 7080))
     WEBTRANSPORT_PORT = 4433
-    WEBSOCKET_PORT = 8081
+    WEBSOCKET_PORT = int(os.environ.get('WEBX11_WS_PORT', 7081))
     
     print("Starting X11 Web Display Server with HTTP API...")
     print("=" * 50)

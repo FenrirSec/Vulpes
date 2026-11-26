@@ -7,6 +7,7 @@ async function init() {
     const restored = await Vulpes.wm.restoreSession();
     if (restored) Vulpes.ui.notify(`Restored ${restored} window${restored > 1 ? 's' : ''}`);
     appLoadInterval = setInterval(Vulpes.apps.loadApplications, 30000);
+    Vulpes.notifications.start();
 }
 
 window.addEventListener('beforeunload', () => clearInterval(appLoadInterval));

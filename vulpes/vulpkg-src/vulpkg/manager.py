@@ -16,7 +16,12 @@ import shutil
 # Constants
 APPS_DIR = Path("/var/lib/vulpkg/applications")
 ICONS_DIR = Path("/var/lib/vulpkg/icons")
-PACKAGE_REPO = Path("/var/lib/vulpkg/repo")  # Repository for .vulpkg files
+PACKAGE_REPO = Path("/var/lib/vulpkg/repo")  # Repository for .vulpkg files (bind mount)
+# Packages baked into the image. Searched after PACKAGE_REPO, so a package of
+# the same name in the mounted repo overrides the built-in one, and an empty or
+# missing mount still leaves the built-in packages available.
+BUILTIN_REPO = Path("/usr/share/vulpes/repo")
+REPOS = [PACKAGE_REPO, BUILTIN_REPO]
 INSTALLED_DB = Path("/var/lib/vulpkg/installed.json")
 DEFAULT_INSTALL_DIR = Path("/opt/vulpkg")
 
@@ -71,7 +76,36 @@ class VulPKG:
             )
             return True, result.stdout
         except subprocess.CalledProcessError as e:
-            return False, e.stderr
+            # Report everything needed to see WHY it failed: package scripts
+            # often print their own errors to stdout, which used to be dropped,
+            # leaving only e.g. curl's progress bar as the "error".
+            return False, self._failure_report(e)
+
+    @staticmethod
+    def _clean_lines(text: str) -> List[str]:
+        """Output lines, with progress-bar redraws (\\r) collapsed to what was
+        last drawn on each line, and blank lines dropped."""
+        lines = []
+        for raw in (text or "").split("\n"):
+            segments = [s for s in raw.split("\r") if s.strip()]
+            if segments:
+                lines.append(segments[-1].rstrip())
+        return lines
+
+    def _failure_report(self, e: subprocess.CalledProcessError, tail: int = 25) -> str:
+        """Exit code, plus the last lines of stdout and stderr, indented."""
+        report = [f"exit code {e.returncode}"]
+        for name, text in (("stdout", e.stdout), ("stderr", e.stderr)):
+            lines = self._clean_lines(text)
+            if not lines:
+                continue
+            shown = lines[-tail:]
+            more = f" (last {len(shown)} of {len(lines)} lines)" if len(lines) > len(shown) else ""
+            report.append(f"{name}{more}:")
+            report.extend("    " + line for line in shown)
+        if len(report) == 1:
+            report.append("(the command printed nothing)")
+        return "\n".join(report)
     
     def _install_alpine_packages(self, packages: List[str], sudo: bool = False) -> bool:
         """Install Alpine packages using apk"""
@@ -90,7 +124,8 @@ class VulPKG:
             
             success, output = self._run_command(cmd, sudo=sudo)
             if not success:
-                print(f"[!] Failed to install {pkg}: {output}")
+                print(f"[!] Failed to install {pkg}:")
+                print("    " + output.replace("\n", "\n    "))
                 return False
             print(f"[+] Installed {pkg}")
         
@@ -120,7 +155,8 @@ class VulPKG:
         script_file.unlink()
         
         if not success:
-            print(f"[!] Installation script failed: {output}")
+            print("[!] Installation script failed:")
+            print("    " + output.replace("\n", "\n    "))
             return False
         
         print("[+] Installation script completed")
@@ -180,8 +216,9 @@ class VulPKG:
         if not package_file.endswith(".vulpkg"):
             package_file += ".vulpkg"
         if not Path(package_file).exists():
-            if Path.joinpath(PACKAGE_REPO, package_file).exists():
-                package_file = Path.joinpath(PACKAGE_REPO, package_file)
+            found = next((r / package_file for r in REPOS if (r / package_file).exists()), None)
+            if found:
+                package_file = found
             else:
                 print(f"[!] Package file not found: {package_file}")
                 return False
@@ -302,7 +339,12 @@ class VulPKG:
     
     def available(self):
         """List packages available in the repository (does not need root)."""
-        pkgs = sorted(self.package_dir.glob("*.vulpkg")) if self.package_dir.exists() else []
+        by_name = {}
+        for repo in REPOS:
+            if repo.exists():
+                for path in repo.glob("*.vulpkg"):
+                    by_name.setdefault(path.name, path)  # first repo wins
+        pkgs = [by_name[n] for n in sorted(by_name)]
         if not pkgs:
             print("No packages available in the repository.")
             return
