@@ -1,0 +1,22 @@
+{
+  "name": "testssl",
+  "version": "3.2",
+  "description": "testssl.sh - checks TLS/SSL ciphers, protocols and vulnerabilities of any server",
+  "author": "Dirk Wetter (testssl.sh)",
+  "requires_sudo": true,
+  "alpine_packages": [
+    "git",
+    "bash",
+    "coreutils",
+    "procps",
+    "util-linux",
+    "ncurses",
+    "bind-tools",
+    "drill",
+    "openssl",
+    "xxd",
+    "socat",
+    "curl"
+  ],
+  "install_script": "rm -rf src\ngit clone --depth 1 --branch 3.2 https://github.com/testssl/testssl.sh.git src\nprintf '#!/bin/bash\\nexport TESTSSL_INSTALL_DIR=/opt/vulpkg/testssl/src\\nexec /opt/vulpkg/testssl/src/testssl.sh \"$@\"\\n' > /usr/local/bin/testssl\nchmod 755 /usr/local/bin/testssl\nln -sf /usr/local/bin/testssl /usr/local/bin/testssl.sh\ntestssl --version >/dev/null 2>&1 || { echo '[testssl] ERROR: testssl does not run:' >&2; testssl --version >&2; exit 1; }\nchown -R vulpes:vulpes /opt/vulpkg/testssl 2>/dev/null || true\necho '[testssl] installed: testssl example.com (or testssl.sh)'"
+}
